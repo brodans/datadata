@@ -1,7 +1,20 @@
 {
   "version": 2,
-  "updated_at": null,
-  "runs": [],
+  "updated_at": "2026-12-20T08:51:53Z",
+  "runs": [
+    {
+      "time": "2026-12-20T08:51:53Z",
+      "status": "failed",
+      "note": "script exited with error",
+      "output_dir": "/home/runner/work/datadata/datadata/backup_aslinmas",
+      "upload_dir": "/home/runner/work/datadata/datadata/upload",
+      "tg_to": "@aslinm4s",
+      "do_archive": "0",
+      "do_upload": "1",
+      "upload_mode": "files",
+      "jatim_args": "--sync --all"
+    }
+  ],
   "archives": {},
   "files": {},
   "notes": "Manifest status sync/upload. Menyimpan path+ukuran+status file yang sudah diupload, bukan isi data sensitif."
