@@ -41,10 +41,10 @@ concurrency:
 
 jobs:
   backup:
-    # Untuk data 100GB+ gunakan self-hosted runner di mesin/VPS yang disk-nya besar & persisten.
-    # Self-hosted runner tidak kena batas 6 jam seperti GitHub-hosted.
-    runs-on: self-hosted
-    timeout-minutes: 720
+    # CATATAN: untuk 100GB+ ini tidak realistis di GitHub-hosted (disk terbatas, 6 jam, tidak persisten).
+    # Disarankan self-hosted. User meminta hosted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
 
     steps:
       - name: Checkout
