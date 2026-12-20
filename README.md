@@ -12,9 +12,10 @@ Folder ini khusus untuk menjalankan backup `jatim.py` lewat **GitHub Actions** d
 
 ## Cara kerja (hemat disk, anti duplikat)
 
-- File dikirim ke Telegram sebagai **file asli** (`.json`, `.jpg/.png/.webp`, `.pdf` tetap asli).
-- Setelah upload sukses, file lokal bisa dihapus (`DELETE_AFTER_UPLOAD=1`) supaya disk tidak penuh.
-- `state/manifest.json` menyimpan file yang sudah sukses diupload. File yang sudah tercatat **tidak akan diupload/download ulang**.
+- Upload ke Telegram **per orang** (1 anggota = 1 kiriman album): **Foto Profil + KTP** jadi satu grup.
+- Caption kiriman memuat data anggota (Nama, NIK, Kab/Kota, Kecamatan, Desa/Kel, Status, Jabatan, No HP, Alamat, dll) agar enak dilihat di Telegram.
+- Setelah upload sukses, file lokal dihapus (`DELETE_AFTER_UPLOAD=1`) supaya disk tidak penuh.
+- `state/manifest.json` menyimpan anggota/file yang sudah sukses diupload. Yang sudah tercatat **tidak akan diupload/download ulang**.
 - Workflow selalu commit `state/manifest.json` ke repo (bahkan saat gagal), jadi run berikutnya lanjut dari state terakhir.
 - Jika gagal/kena batas waktu/flood wait, jalankan lagi; proses lanjut otomatis.
 

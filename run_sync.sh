@@ -69,12 +69,6 @@ if [ "$SKIP_SYNC" = "1" ]; then
   log "Lewati sync (SKIP_SYNC=1)"
 else
   log "Mulai sync"
-  if [ "$DELETE_AFTER_UPLOAD" = "1" ] && [ "$DO_UPLOAD" = "1" ] && [ "$UPLOAD_MODE" = "files" ]; then
-    log "Streaming aktif: file diupload ke Telegram lalu dihapus lokal saat scraping (hemat disk)"
-    export TG_STREAM_TO="$TG_TO"
-    export TG_STREAM_DELETE=1
-    export TG_STREAM_MANIFEST="$MANIFEST"
-  fi
   python3 "$ROOT_DIR/jatim.py" $JATIM_ARGS --output "$OUTPUT_DIR"
   log "Sync selesai"
 fi
@@ -90,7 +84,7 @@ if [ "$DO_UPLOAD" = "1" ]; then
   log "Mulai upload file asli ke Telegram: $TG_TO"
   DEL_FLAG=()
   if [ "$DELETE_AFTER_UPLOAD" = "1" ]; then
-    DEL_FLAG=(--delete-after-upload)
+    DEL_FLAG=(--delete-after-upload --delete-json-too)
     log "Mode hemat disk aktif: file lokal dihapus setelah upload sukses"
   fi
 

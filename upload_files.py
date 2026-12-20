@@ -7,7 +7,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-ALLOWED_EXT = {'.json', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.pdf'}
+IMAGE_EXT = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
 
 
 def now_iso():
@@ -19,10 +19,14 @@ def load_manifest(path: Path):
         try:
             data = json.loads(path.read_text(encoding='utf-8'))
             if isinstance(data, dict):
+                data.setdefault('version', 2)
+                data.setdefault('runs', [])
+                data.setdefault('files', {})
+                data.setdefault('members', {})
                 return data
         except Exception:
             pass
-    return {"version": 2, "updated_at": None, "runs": [], "archives": {}, "files": {}}
+    return {"version": 2, "updated_at": None, "runs": [], "files": {}, "members": {}}
 
 
 def save_manifest(path: Path, data: dict):
@@ -32,104 +36,251 @@ def save_manifest(path: Path, data: dict):
     tmp.replace(path)
 
 
-def file_key(p: Path):
+def file_sig(p: Path):
     st = p.stat()
     return f"{st.st_size}:{int(st.st_mtime)}"
 
 
+def member_key(folder: Path, output_dir: Path):
+    return str(folder.relative_to(output_dir)).replace('\\', '/')
+
+
+def load_member_json(folder: Path):
+    for p in sorted(folder.glob('* - data.json')):
+        try:
+            data = json.loads(p.read_text(encoding='utf-8'))
+            if isinstance(data, dict):
+                return data, p
+        except Exception:
+            continue
+    # fallback: any json
+    for p in sorted(folder.glob('*.json')):
+        try:
+            data = json.loads(p.read_text(encoding='utf-8'))
+            if isinstance(data, dict):
+                return data, p
+        except Exception:
+            continue
+    return None, None
+
+
+def pick_first(data: dict, keys, default='-'):
+    for k in keys:
+        v = data.get(k)
+        if v is None:
+            continue
+        s = str(v).strip()
+        if s and s.lower() not in {'null', 'none'}:
+            return s
+    return default
+
+
+def build_caption(data: dict, folder_name: str):
+    nama = pick_first(data, ['nama_lengkap', 'name'], folder_name)
+    nik = pick_first(data, ['nik', 'no_ktp'])
+    kab = pick_first(data, ['kabupaten'])
+    kec = pick_first(data, ['kecamatan'])
+    desa = pick_first(data, ['kelurahan', 'desa'])
+    status = pick_first(data, ['kategori_status', 'status_anggota'])
+    jabatan = pick_first(data, ['jabatan'])
+    tingkat = pick_first(data, ['tingkat_kepengurusan'])
+    hp = pick_first(data, ['no_hp', 'no_wa', 'telepon'])
+    alamat = pick_first(data, ['alamat'])
+    tgl_lahir = pick_first(data, ['tanggal_lahir', 'tgl_lahir'])
+    tempat_lahir = pick_first(data, ['birth_place', 'tempat_lahir'])
+    agama = pick_first(data, ['agama'])
+    jk = pick_first(data, ['jenis_kelamin'])
+    no_kta = pick_first(data, ['nomor_kta', 'no_kta'])
+
+    lines = [
+        f"Nama: {nama}",
+        f"NIK: {nik}",
+        f"Kab/Kota: {kab}",
+        f"Kecamatan: {kec}",
+        f"Desa/Kel: {desa}",
+        f"Status: {status}",
+    ]
+    if jabatan != '-':
+        lines.append(f"Jabatan: {jabatan}")
+    if tingkat != '-':
+        lines.append(f"Tingkat: {tingkat}")
+    if no_kta != '-':
+        lines.append(f"No KTA: {no_kta}")
+    if jk != '-':
+        lines.append(f"Jenis Kelamin: {jk}")
+    if tempat_lahir != '-' or tgl_lahir != '-':
+        lines.append(f"TTL: {tempat_lahir}, {tgl_lahir}")
+    if agama != '-':
+        lines.append(f"Agama: {agama}")
+    if hp != '-':
+        lines.append(f"No HP: {hp}")
+    if alamat != '-':
+        lines.append(f"Alamat: {alamat}")
+
+    caption = "\n".join(lines)
+    # Telegram caption limit is generous for text messages but media caption limit is 1024 chars.
+    if len(caption) > 1024:
+        caption = caption[:1021] + '...'
+    return caption
+
+
+def find_member_media(folder: Path):
+    files = [p for p in folder.iterdir() if p.is_file()]
+    # Prioritas: Foto Profil lalu KTP
+    profile = []
+    ktp = []
+    others = []
+    for p in files:
+        name = p.name.lower()
+        ext = p.suffix.lower()
+        if ext not in IMAGE_EXT and ext != '.pdf':
+            continue
+        if 'foto profil' in name or 'foto_profil' in name:
+            profile.append(p)
+        elif 'ktp' in name:
+            ktp.append(p)
+        elif ext in IMAGE_EXT:
+            others.append(p)
+    # stable order
+    result = sorted(profile) + sorted(ktp) + sorted(others)
+    return result
+
+
+def is_member_uploaded(data: dict, mkey: str, media_files: list[Path]):
+    rec = data.get('members', {}).get(mkey)
+    if not isinstance(rec, dict) or rec.get('status') != 'uploaded':
+        return False
+    old = rec.get('files') or {}
+    if not media_files:
+        return True
+    for p in media_files:
+        sig = old.get(p.name)
+        if sig != file_sig(p):
+            return False
+    return True
+
+
+def mark_member(data: dict, mkey: str, media_files: list[Path], status: str, to: str, error: str = ''):
+    rec = {
+        'status': status,
+        'updated_at': now_iso(),
+        'to': to,
+        'files': {p.name: file_sig(p) for p in media_files},
+    }
+    if error:
+        rec['error'] = str(error)[:1000]
+    data.setdefault('members', {})[mkey] = rec
+    data['updated_at'] = now_iso()
+
+
+def delete_member_files(folder: Path, output_dir: Path, delete_json: bool = False):
+    for p in list(folder.iterdir()):
+        if not p.is_file():
+            continue
+        if p.suffix.lower() == '.json' and not delete_json:
+            continue
+        try:
+            p.unlink()
+        except Exception:
+            pass
+    # remove empty dirs upward
+    parent = folder
+    while parent != output_dir and parent.exists():
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--output-dir', required=True, help='Folder backup_aslinmas')
+    ap.add_argument('--output-dir', required=True)
     ap.add_argument('--manifest', required=True)
     ap.add_argument('--to', default=os.environ.get('TG_TO', 'me'))
-    ap.add_argument('--max-files', type=int, default=0, help='0 = no limit')
-    ap.add_argument('--as-photo', action='store_true', help='Kirim gambar sebagai photo (bisa terkompres). Default: kirim sebagai document (file asli).')
-    ap.add_argument('--delete-after-upload', action='store_true', help='Hapus file lokal setelah upload sukses (hemat disk).')
+    ap.add_argument('--max-files', type=int, default=0, help='Batas jumlah anggota (bukan file) per run; 0=semua')
+    ap.add_argument('--delete-after-upload', action='store_true')
+    ap.add_argument('--delete-json-too', action='store_true', help='Hapus juga data.json setelah upload sukses')
     args = ap.parse_args()
 
     output_dir = Path(args.output_dir)
     manifest_path = Path(args.manifest)
-    manifest = load_manifest(manifest_path)
-    manifest.setdefault('files', {})
-    manifest.setdefault('runs', [])
-    manifest.setdefault('archives', {})
+    data = load_manifest(manifest_path)
 
-    files = [p for p in output_dir.rglob('*') if p.is_file() and p.suffix.lower() in ALLOWED_EXT]
-    files.sort(key=lambda p: str(p.relative_to(output_dir)).lower())
+    # Kumpulkan folder anggota (folder yang berisi data.json atau file foto/ktp)
+    member_dirs = []
+    for json_path in output_dir.rglob('* - data.json'):
+        member_dirs.append(json_path.parent)
+    # fallback: folder dengan file media
+    if not member_dirs:
+        for p in output_dir.rglob('*'):
+            if p.is_file() and p.suffix.lower() in IMAGE_EXT | {'.pdf'}:
+                member_dirs.append(p.parent)
 
-    if not files:
-        print('NO_FILES')
+    # uniq + sort
+    seen = set()
+    uniq = []
+    for d in sorted(member_dirs, key=lambda x: str(x).lower()):
+        rp = str(d.relative_to(output_dir)).replace('\\', '/')
+        if rp in seen:
+            continue
+        seen.add(rp)
+        uniq.append(d)
+
+    if not uniq:
+        print('NO_MEMBERS')
         return 0
 
     uploaded = 0
     skipped = 0
     failed = 0
-    remaining = 0
 
-    for p in files:
-        rel = str(p.relative_to(output_dir)).replace('\\', '/')
-        key = file_key(p)
-        rec = manifest['files'].get(rel)
-        if isinstance(rec, dict) and rec.get('key') == key and rec.get('status') == 'uploaded':
+    for folder in uniq:
+        mkey = member_key(folder, output_dir)
+        media_files = find_member_media(folder)
+        if not media_files:
+            # tidak ada foto/ktp, skip (atau sudah dihapus)
+            continue
+
+        if is_member_uploaded(data, mkey, media_files):
             skipped += 1
+            # kalau sudah uploaded tapi file masih ada dan diminta hapus, bersihkan
+            if args.delete_after_upload:
+                delete_member_files(folder, output_dir, delete_json=args.delete_json_too)
             continue
 
         if args.max_files and uploaded >= args.max_files:
-            remaining = len(files) - skipped - uploaded - failed
-            print(f'STOP_MAX_FILES uploaded={uploaded} skipped={skipped} failed={failed} remaining={remaining}')
-            manifest['updated_at'] = now_iso()
-            save_manifest(manifest_path, manifest)
+            remaining = len(uniq) - skipped - uploaded - failed
+            print(f'STOP_MAX_MEMBERS uploaded={uploaded} skipped={skipped} failed={failed} remaining~={remaining}')
+            save_manifest(manifest_path, data)
             return 3
 
-        caption = rel
-        # Kirim file asli (tanpa arsip). Caption berisi path relatif agar mudah dilacak.
-        cmd = ['telegram-upload', '--to', args.to, '--caption', caption, str(p)]
+        member_data, _json_path = load_member_json(folder)
+        caption = build_caption(member_data or {}, folder.name)
 
-        print(f'UPLOAD_START {rel} size={p.stat().st_size}')
+        cmd = ['telegram-upload', '--to', args.to, '--caption', caption] + [str(p) for p in media_files]
+        print(f'UPLOAD_START member={mkey} files={len(media_files)}')
         try:
-            subprocess.run(cmd, check=True)
+            r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600)
+            if r.returncode != 0:
+                out = (r.stdout or '').strip()
+                raise RuntimeError(out[-1000:] if out else f'exit {r.returncode}')
         except Exception as e:
             failed += 1
-            manifest['files'][rel] = {
-                'key': key,
-                'size': p.stat().st_size,
-                'status': 'failed',
-                'error': str(e),
-                'updated_at': now_iso(),
-            }
-            manifest['updated_at'] = now_iso()
-            save_manifest(manifest_path, manifest)
-            print(f'UPLOAD_FAIL {rel}: {e}')
+            mark_member(data, mkey, media_files, 'failed', args.to, str(e))
+            save_manifest(manifest_path, data)
+            print(f'UPLOAD_FAIL member={mkey}: {e}')
             return 2
 
-        manifest['files'][rel] = {
-            'key': key,
-            'size': p.stat().st_size,
-            'status': 'uploaded',
-            'uploaded_at': now_iso(),
-            'to': args.to,
-        }
-        manifest['updated_at'] = now_iso()
-        save_manifest(manifest_path, manifest)
+        mark_member(data, mkey, media_files, 'uploaded', args.to)
+        save_manifest(manifest_path, data)
         uploaded += 1
-        print(f'UPLOAD_OK {rel}')
+        print(f'UPLOAD_OK member={mkey}')
 
         if args.delete_after_upload:
-            try:
-                p.unlink()
-                # hapus folder kosong ke atas (rapi, hemat inode)
-                parent = p.parent
-                while parent != output_dir and parent.exists():
-                    try:
-                        parent.rmdir()
-                    except OSError:
-                        break
-                    parent = parent.parent
-            except Exception as e:
-                print(f'DELETE_WARN {rel}: {e}')
+            delete_member_files(folder, output_dir, delete_json=args.delete_json_too)
 
-    manifest['updated_at'] = now_iso()
-    save_manifest(manifest_path, manifest)
+    save_manifest(manifest_path, data)
     print(f'DONE uploaded={uploaded} skipped={skipped} failed={failed}')
     return 0
 
