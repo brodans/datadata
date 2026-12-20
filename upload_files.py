@@ -153,11 +153,18 @@ def is_member_uploaded(data: dict, mkey: str, media_files: list[Path]):
     old = rec.get('files') or {}
     if not media_files:
         return True
-    for p in media_files:
-        sig = old.get(p.name)
-        if sig != file_sig(p):
-            return False
-    return True
+    # format dari jatim.py: list nama file
+    if isinstance(old, list):
+        old_names = set(old)
+        return all(p.name in old_names for p in media_files)
+    # format dari upload_files.py: dict nama->sig
+    if isinstance(old, dict):
+        for p in media_files:
+            sig = old.get(p.name)
+            if sig != file_sig(p):
+                return False
+        return True
+    return False
 
 
 def mark_member(data: dict, mkey: str, media_files: list[Path], status: str, to: str, error: str = ''):

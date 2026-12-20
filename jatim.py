@@ -698,21 +698,6 @@ def download_file(session: requests.Session, url: str, dest: Path, retries: int 
 
             tmp.replace(final_dest)
 
-            # Streaming mode: upload ke Telegram lalu hapus lokal untuk hemat disk.
-            if TG_STREAM_TO:
-                manifest_key = str(final_dest)
-                if not tg_stream_uploaded(manifest_key, final_dest.stat().st_size):
-                    ok_up, err_up = tg_stream_upload_file(final_dest, final_dest.name)
-                    if not ok_up:
-                        return False, f"upload telegram gagal: {err_up}", final_dest
-                    tg_stream_mark(manifest_key, final_dest.stat().st_size, "uploaded")
-                if TG_STREAM_DELETE:
-                    try:
-                        final_dest.unlink()
-                    except Exception:
-                        pass
-                    return True, None, None
-
             return True, None, final_dest
         except Exception as e:
             last_err = str(e)
@@ -724,6 +709,115 @@ def download_file(session: requests.Session, url: str, dest: Path, retries: int 
             if attempt < retries:
                 time.sleep(min(10, attempt * 2))
     return False, last_err, None
+
+
+def _pick_first(d: Dict[str, Any], keys: List[str], default: str = '-') -> str:
+    for k in keys:
+        v = d.get(k)
+        if v is None:
+            continue
+        s = str(v).strip()
+        if s and s.lower() not in {'null', 'none'}:
+            return s
+    return default
+
+
+def build_member_caption(m: Dict[str, Any]) -> str:
+    nama = _pick_first(m, ['nama_lengkap', 'name'], member_display_name(m))
+    lines = [
+        f"Nama: {nama}",
+        f"NIK: {_pick_first(m, ['nik', 'no_ktp'])}",
+        f"Kab/Kota: {_pick_first(m, ['kabupaten'])}",
+        f"Kecamatan: {_pick_first(m, ['kecamatan'])}",
+        f"Desa/Kel: {_pick_first(m, ['kelurahan', 'desa'])}",
+        f"Status: {_pick_first(m, ['kategori_status', 'status_anggota'])}",
+    ]
+    jabatan = _pick_first(m, ['jabatan'])
+    tingkat = _pick_first(m, ['tingkat_kepengurusan'])
+    no_kta = _pick_first(m, ['nomor_kta', 'no_kta'])
+    hp = _pick_first(m, ['no_hp', 'no_wa', 'telepon'])
+    alamat = _pick_first(m, ['alamat'])
+    jk = _pick_first(m, ['jenis_kelamin'])
+    tgl = _pick_first(m, ['tanggal_lahir', 'tgl_lahir'])
+    tempat = _pick_first(m, ['birth_place', 'tempat_lahir'])
+    agama = _pick_first(m, ['agama'])
+    if jabatan != '-': lines.append(f"Jabatan: {jabatan}")
+    if tingkat != '-': lines.append(f"Tingkat: {tingkat}")
+    if no_kta != '-': lines.append(f"No KTA: {no_kta}")
+    if jk != '-': lines.append(f"Jenis Kelamin: {jk}")
+    if tempat != '-' or tgl != '-': lines.append(f"TTL: {tempat}, {tgl}")
+    if agama != '-': lines.append(f"Agama: {agama}")
+    if hp != '-': lines.append(f"No HP: {hp}")
+    if alamat != '-': lines.append(f"Alamat: {alamat}")
+    caption = "\n".join(lines)
+    return caption[:1021] + '...' if len(caption) > 1024 else caption
+
+
+def tg_stream_upload_member(folder: Path, m: Dict[str, Any], base_out: Path) -> Tuple[bool, str]:
+    """Upload Foto Profil+KTP sebagai 1 album dengan caption data. Lalu hapus lokal jika diminta."""
+    if not TG_STREAM_TO:
+        return True, ""
+    stem = member_file_stem(m)
+    # kumpulkan media (profil dulu, lalu ktp)
+    media = []
+    for label in ["Foto Profil", "KTP"]:
+        for p in sorted(folder.glob(f"{stem} - {label}.*")):
+            if p.is_file() and p.suffix.lower() != '.part' and p.stat().st_size > 100:
+                media.append(p)
+                break
+    if not media:
+        return True, ""
+
+    member_key = str(folder.relative_to(base_out)).replace('\\', '/')
+    # cek manifest per member
+    if TG_STREAM_MANIFEST:
+        data = _tg_manifest_load()
+        rec = data.get('members', {}).get(member_key)
+        if isinstance(rec, dict) and rec.get('status') == 'uploaded':
+            if TG_STREAM_DELETE:
+                for p in media:
+                    try: p.unlink()
+                    except Exception: pass
+            return True, ""
+
+    caption = build_member_caption(m)
+    cmd = ["telegram-upload", "--to", TG_STREAM_TO, "--caption", caption] + [str(p) for p in media]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600)
+        if r.returncode != 0:
+            out = (r.stdout or '').strip()
+            return False, out[-1000:] if out else f'exit {r.returncode}'
+    except Exception as e:
+        return False, str(e)
+
+    if TG_STREAM_MANIFEST:
+        with _tg_manifest_lock:
+            data = _tg_manifest_load()
+            data.setdefault('members', {})[member_key] = {
+                'status': 'uploaded',
+                'updated_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                'files': [p.name for p in media],
+            }
+            _tg_manifest_cache = data
+        _tg_manifest_save()
+
+    if TG_STREAM_DELETE:
+        for p in media:
+            try: p.unlink()
+            except Exception: pass
+        # hapus json juga kalau ada
+        jp = folder / f"{stem} - data.json"
+        try:
+            if jp.exists(): jp.unlink()
+        except Exception:
+            pass
+        # coba hapus folder kosong
+        parent = folder
+        while parent != base_out and parent.exists():
+            try: parent.rmdir()
+            except OSError: break
+            parent = parent.parent
+    return True, ""
 
 
 def download_member_attachments(session: requests.Session, base_out: Path, m: Dict[str, Any], main_session: Optional[requests.Session] = None, props_cache: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
@@ -762,6 +856,16 @@ def download_member_attachments(session: requests.Session, base_out: Path, m: Di
                 pass
         rel = str(saved.relative_to(base_out)) if (ok and saved and saved.exists()) else None
         results.append({"field": field, "label": label, "status": "ok" if ok else "failed", "url": url, "path": rel, "error": err})
+
+    # Streaming langsung ke Telegram per anggota (album + caption), lalu hapus lokal jika diminta.
+    if TG_STREAM_TO:
+        try:
+            up_ok, up_err = tg_stream_upload_member(folder, m, base_out)
+            if not up_ok:
+                # tandai sebagai gagal upload telegram agar tidak dianggap sukses penuh
+                results.append({"field": "telegram", "label": "Telegram", "status": "failed", "url": None, "path": None, "error": up_err})
+        except Exception as e:
+            results.append({"field": "telegram", "label": "Telegram", "status": "failed", "url": None, "path": None, "error": str(e)})
     return results
 
 

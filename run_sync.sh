@@ -69,6 +69,12 @@ if [ "$SKIP_SYNC" = "1" ]; then
   log "Lewati sync (SKIP_SYNC=1)"
 else
   log "Mulai sync"
+  if [ "$DELETE_AFTER_UPLOAD" = "1" ] && [ "$DO_UPLOAD" = "1" ]; then
+    log "Streaming aktif: tiap anggota langsung diupload ke Telegram (album+caption) lalu dihapus lokal"
+    export TG_STREAM_TO="$TG_TO"
+    export TG_STREAM_DELETE=1
+    export TG_STREAM_MANIFEST="$MANIFEST"
+  fi
   python3 "$ROOT_DIR/jatim.py" $JATIM_ARGS --output "$OUTPUT_DIR"
   log "Sync selesai"
 fi
