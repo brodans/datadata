@@ -862,9 +862,10 @@ def download_member_attachments(session: requests.Session, base_out: Path, m: Di
         try:
             up_ok, up_err = tg_stream_upload_member(folder, m, base_out)
             if not up_ok:
-                # tandai sebagai gagal upload telegram agar tidak dianggap sukses penuh
+                log(f"  Upload Telegram gagal ({member_display_name(m)}): {up_err}", "WARN")
                 results.append({"field": "telegram", "label": "Telegram", "status": "failed", "url": None, "path": None, "error": up_err})
         except Exception as e:
+            log(f"  Upload Telegram error ({member_display_name(m)}): {e}", "WARN")
             results.append({"field": "telegram", "label": "Telegram", "status": "failed", "url": None, "path": None, "error": str(e)})
     return results
 
