@@ -1,3 +1,4 @@
 requests>=2.31.0
 urllib3>=2.0.0
+setuptools>=70.0.0
 telegram-upload>=0.7.0
