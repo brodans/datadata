@@ -57,6 +57,43 @@ jobs:
           pip install -r requirements.txt
           sudo apt-get update && sudo apt-get install -y p7zip-full
 
+      - name: Restore Telegram session (optional)
+        if: ${{ env.TG_SESSION_B64 != '' }}
+        env:
+          TG_SESSION_B64: ${{ secrets.TG_SESSION_B64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.config
+          echo "$TG_SESSION_B64" | base64 -d > ~/.config/telegram-upload.session
+          chmod 600 ~/.config/telegram-upload.session
+          echo "Telegram session restored"
+
+      - name: Configure telegram-upload (optional)
+        if: ${{ env.TG_API_ID != '' && env.TG_API_HASH != '' }}
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_PHONE: ${{ secrets.TG_PHONE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.config
+          python3 - <<'PY'
+          import json, os, pathlib
+          cfg = {
+              "api_id": int(os.environ["TG_API_ID"]),
+              "api_hash": os.environ["TG_API_HASH"],
+          }
+          phone = os.environ.get("TG_PHONE", "").strip()
+          if phone:
+              cfg["phone"] = phone
+          p = pathlib.Path.home() / ".config" / "telegram-upload.json"
+          p.write_text(json.dumps(cfg), encoding="utf-8")
+          p.chmod(0o600)
+          print("telegram-upload config written:", p)
+          PY
+
       - name: Run sync + archive + upload
         id: run
         env:
@@ -66,7 +103,11 @@ jobs:
           UPLOAD_MODE: ${{ github.event.inputs.upload_mode || 'files' }}
           MAX_UPLOADS: ${{ github.event.inputs.max_uploads || '0' }}
           SKIP_SYNC: ${{ github.event.inputs.skip_sync || '0' }}
-          TG_TO: ${{ secrets.TG_TO }}
+          TG_TO: ${{ secrets.TG_TO || 'me' }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_PHONE: ${{ secrets.TG_PHONE }}
+          TG_SESSION_B64: ${{ secrets.TG_SESSION_B64 }}
           OUTPUT_DIR: ${{ github.workspace }}/backup_aslinmas
           UPLOAD_DIR: ${{ github.workspace }}/upload
         shell: bash

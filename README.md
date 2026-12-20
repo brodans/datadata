@@ -113,6 +113,25 @@ Workflow: `.github/workflows/backup.yml`.
 5. Set secret repo (opsional tapi disarankan): `TG_TO` (contoh `me` atau `@channelprivate`).
 6. Jalankan workflow dari tab Actions.
 
+### GitHub Secrets (Telegram)
+
+Tambahkan di **Settings > Secrets and variables > Actions**:
+
+- `TG_API_ID` = API ID dari https://my.telegram.org
+- `TG_API_HASH` = API hash dari https://my.telegram.org
+- `TG_PHONE` = nomor HP Telegram (format `+62...`)
+- `TG_TO` = tujuan upload (`me` atau `@channelprivate`)
+- `TG_SESSION_B64` = isi file session `telegram-upload` yang sudah di-base64 (disarankan)
+
+Penting:
+- **API ID/Hash saja tidak cukup** untuk login pertama kali karena Telegram tetap butuh kode OTP/2FA.
+- Cara yang benar: login sekali di mesin lokal (`telegram-upload --to me file.jpg`), lalu ambil file session (`~/.config/telegram-upload.session`), encode base64, simpan ke secret `TG_SESSION_B64`.
+- Contoh buat base64 session (Linux):
+  ```bash
+  base64 -w0 ~/.config/telegram-upload.session
+  ```
+- Jangan commit nilai secret ke repo. Jangan kirim OTP/password ke chat/repo.
+
 ### Kenapa bukan GitHub-hosted runner?
 
 Untuk 100GB+:
