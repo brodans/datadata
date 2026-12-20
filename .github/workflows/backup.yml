@@ -1,39 +1,29 @@
-name: Aslinmas Backup
+name: Aslinmas Backup to Telegram
 
 on:
   workflow_dispatch:
     inputs:
       jatim_args:
-        description: "Argumen untuk jatim.py"
+        description: "Argumen jatim.py (contoh: --sync atau --sync --all)"
         required: false
         default: "--sync"
-      do_archive:
-        description: "Buat arsip 7z (1/0)"
-        required: false
-        default: "0"
-      do_upload:
-        description: "Upload ke Telegram (1/0)"
-        required: false
-        default: "0"
-      upload_mode:
-        description: "Mode upload: files (file asli) atau archives (7z)"
-        required: false
-        default: "files"
       max_uploads:
-        description: "Batas jumlah file/arsip per run (0=semua). Berguna untuk lanjut bertahap."
+        description: "Batas file per run (0=semua). Kosongkan untuk jalan sampai habis/batas waktu."
         required: false
         default: "0"
       skip_sync:
-        description: "Lewati scraping, hanya upload/arsip (1/0)"
+        description: "Lewati scraping, hanya upload file yang sudah ada (1/0)"
         required: false
         default: "0"
       delete_after_upload:
-        description: "Hapus file lokal setelah upload sukses (hemat disk) (1/0)"
+        description: "Hapus file lokal setelah upload sukses (1/0)"
         required: false
         default: "1"
   schedule:
-    # 18:00 UTC = 01:00 WIB. Aktifkan kalau runner selalu online.
-    - cron: "0 18 * * *"
+    # 17:00 UTC = 00:00 WIB (jam 12 malam WIB), jalan otomatis tiap hari
+    - cron: "0 17 * * *"
+    # Retry otomatis tiap 6 jam untuk melanjutkan jika run sebelumnya gagal/kena batas waktu
+    - cron: "0 */6 * * *"
 
 permissions:
   contents: write
@@ -45,14 +35,17 @@ concurrency:
 
 jobs:
   backup:
-    # CATATAN: untuk 100GB+ ini tidak realistis di GitHub-hosted (disk terbatas, 6 jam, tidak persisten).
-    # Disarankan self-hosted. User meminta hosted:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 350
+
+    env:
+      PYTHONUNBUFFERED: "1"
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -60,25 +53,30 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          sudo apt-get update && sudo apt-get install -y p7zip-full
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full
 
       - name: Restore Telegram session (optional)
-        if: ${{ env.TG_SESSION_B64 != '' }}
         env:
           TG_SESSION_B64: ${{ secrets.TG_SESSION_B64 }}
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p ~/.config
-          echo "$TG_SESSION_B64" | base64 -d > ~/.config/telegram-upload.session
-          chmod 600 ~/.config/telegram-upload.session
-          echo "Telegram session restored"
+          if [ -n "${TG_SESSION_B64:-}" ]; then
+            mkdir -p ~/.config
+            echo "$TG_SESSION_B64" | base64 -d > ~/.config/telegram-upload.session
+            chmod 600 ~/.config/telegram-upload.session
+            echo "Telegram session restored"
+          else
+            echo "No TG_SESSION_B64 secret"
+          fi
 
       - name: Configure telegram-upload (optional)
-        if: ${{ env.TG_API_ID != '' && env.TG_API_HASH != '' }}
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -86,13 +84,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p ~/.config
-          python3 - <<'PY'
+          if [ -n "${TG_API_ID:-}" ] && [ -n "${TG_API_HASH:-}" ]; then
+            mkdir -p ~/.config
+            python3 - <<'PY'
           import json, os, pathlib
-          cfg = {
-              "api_id": int(os.environ["TG_API_ID"]),
-              "api_hash": os.environ["TG_API_HASH"],
-          }
+          cfg = {"api_id": int(os.environ["TG_API_ID"]), "api_hash": os.environ["TG_API_HASH"]}
           phone = os.environ.get("TG_PHONE", "").strip()
           if phone:
               cfg["phone"] = phone
@@ -101,6 +97,9 @@ jobs:
           p.chmod(0o600)
           print("telegram-upload config written:", p)
           PY
+          else
+            echo "No TG_API_ID/TG_API_HASH secrets"
+          fi
 
       - name: Prepare Aslinmas accounts file (optional)
         env:
@@ -119,23 +118,18 @@ jobs:
             echo "No ASLINMAS_ACCOUNTS_* secret set; using default jatim.py behavior"
           fi
 
-      - name: Run sync + archive + upload
+      - name: Run sync + upload to Telegram
         id: run
         env:
           JATIM_ARGS: ${{ github.event.inputs.jatim_args || '--sync' }}
-          DO_ARCHIVE: ${{ github.event.inputs.do_archive || '0' }}
-          DO_UPLOAD: ${{ github.event.inputs.do_upload || '0' }}
-          UPLOAD_MODE: ${{ github.event.inputs.upload_mode || 'files' }}
           MAX_UPLOADS: ${{ github.event.inputs.max_uploads || '0' }}
           SKIP_SYNC: ${{ github.event.inputs.skip_sync || '0' }}
           DELETE_AFTER_UPLOAD: ${{ github.event.inputs.delete_after_upload || '1' }}
-          TG_TO: ${{ secrets.TG_TO || 'me' }}
-          TG_API_ID: ${{ secrets.TG_API_ID }}
-          TG_API_HASH: ${{ secrets.TG_API_HASH }}
-          TG_PHONE: ${{ secrets.TG_PHONE }}
-          TG_SESSION_B64: ${{ secrets.TG_SESSION_B64 }}
+          DO_UPLOAD: "1"
+          UPLOAD_MODE: "files"
+          TG_TO: ${{ secrets.TG_TO || '@aslinm4s' }}
           OUTPUT_DIR: ${{ github.workspace }}/backup_aslinmas
-          UPLOAD_DIR: ${{ github.workspace }}/upload
+          MANIFEST: ${{ github.workspace }}/state/manifest.json
         shell: bash
         run: |
           set +e
@@ -143,44 +137,48 @@ jobs:
           ./run_sync.sh
           code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
-          # 75 = masih ada sisa upload (lanjutkan run berikutnya)
           if [ "$code" -eq 75 ]; then
             echo "remaining=1" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$code" -ne 0 ]; then
             echo "remaining=0" >> "$GITHUB_OUTPUT"
-            exit $code
+            echo "failed=1" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "remaining=0" >> "$GITHUB_OUTPUT"
+          echo "failed=0" >> "$GITHUB_OUTPUT"
 
-      - name: Commit manifest state
+      - name: Commit manifest/state
         if: always()
         shell: bash
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state/manifest.json || true
-          if git diff --staged --quiet -- state/manifest.json; then
-            echo "No manifest changes"
+          git add state/manifest.json state/.gitkeep 2>/dev/null || true
+          if git diff --staged --quiet; then
+            echo "No state changes"
             exit 0
           fi
-          git commit -m "chore: update backup manifest [skip ci]"
-          git pull --rebase origin "${GITHUB_REF_NAME}" || true
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          git commit -m "chore: update manifest state [skip ci]" || exit 0
+          for i in 1 2 3; do
+            git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}" && exit 0
+            sleep 5
+          done
+          echo "Push failed after retries"
 
-      - name: Trigger continuation run (if remaining)
-        if: steps.run.outputs.remaining == '1'
+      - name: Trigger continuation run
+        if: always() && (steps.run.outputs.remaining == '1' || steps.run.outputs.failed == '1')
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          echo "Masih ada sisa upload/pekerjaan. Memicu run lanjutan..."
-          gh workflow run "Aslinmas Backup" \
+          echo "Memicu run lanjutan untuk melanjutkan proses..."
+          sleep 20
+          gh workflow run "Aslinmas Backup to Telegram" \
             --ref "${GITHUB_REF_NAME}" \
             -f jatim_args="${{ github.event.inputs.jatim_args || '--sync' }}" \
-            -f do_archive="${{ github.event.inputs.do_archive || '0' }}" \
-            -f do_upload="${{ github.event.inputs.do_upload || '0' }}" \
-            -f upload_mode="${{ github.event.inputs.upload_mode || 'files' }}" \
             -f max_uploads="${{ github.event.inputs.max_uploads || '0' }}" \
-            -f skip_sync="1" \
-            -f delete_after_upload="${{ github.event.inputs.delete_after_upload || '1' }}"
+            -f skip_sync="0" \
+            -f delete_after_upload="${{ github.event.inputs.delete_after_upload || '1' }}" || true
