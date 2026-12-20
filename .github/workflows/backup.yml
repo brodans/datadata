@@ -1,0 +1,74 @@
+name: Aslinmas Backup
+
+on:
+  workflow_dispatch:
+    inputs:
+      jatim_args:
+        description: "Argumen untuk jatim.py"
+        required: false
+        default: "--sync --all"
+      do_archive:
+        description: "Buat arsip 7z (1/0)"
+        required: false
+        default: "1"
+      do_upload:
+        description: "Upload ke Telegram (1/0)"
+        required: false
+        default: "0"
+  schedule:
+    # 18:00 UTC = 01:00 WIB. Aktifkan kalau runner selalu online.
+    - cron: "0 18 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aslinmas-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    # Untuk data 100GB+ gunakan self-hosted runner di mesin/VPS yang disk-nya besar & persisten.
+    # Ganti ke `ubuntu-latest` hanya untuk uji kecil (bukan 100GB).
+    runs-on: self-hosted
+    timeout-minutes: 720
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          sudo apt-get update && sudo apt-get install -y p7zip-full
+
+      - name: Run sync + archive + upload
+        env:
+          JATIM_ARGS: ${{ github.event.inputs.jatim_args || '--sync --all' }}
+          DO_ARCHIVE: ${{ github.event.inputs.do_archive || '1' }}
+          DO_UPLOAD: ${{ github.event.inputs.do_upload || '0' }}
+          TG_TO: ${{ secrets.TG_TO }}
+          OUTPUT_DIR: ${{ github.workspace }}/backup_aslinmas
+          UPLOAD_DIR: ${{ github.workspace }}/upload
+        run: |
+          chmod +x ./run_sync.sh
+          ./run_sync.sh
+
+      - name: Commit manifest state
+        if: always()
+        run: |
+          if git diff --quiet -- state/manifest.json; then
+            echo "No manifest changes"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/manifest.json
+          git commit -m "chore: update backup manifest [skip ci]"
+          git push

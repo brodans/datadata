@@ -1,0 +1,19 @@
+# Data backup (jangan commit data anggota)
+backup_aslinmas/
+upload/
+*.7z
+*.7z.*
+*.zip
+*.part*
+*.tmp
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.env.*
+*.session
+*.session-journal
+config.telegram-upload*
+service-account*.json
+firebase*.json
