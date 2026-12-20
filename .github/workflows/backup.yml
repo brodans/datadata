@@ -10,17 +10,21 @@ on:
       do_archive:
         description: "Buat arsip 7z (1/0)"
         required: false
-        default: "1"
+        default: "0"
       do_upload:
         description: "Upload ke Telegram (1/0)"
         required: false
         default: "0"
+      upload_mode:
+        description: "Mode upload: files (file asli) atau archives (7z)"
+        required: false
+        default: "files"
       max_uploads:
-        description: "Batas file arsip per run (0=semua). Berguna untuk lanjut bertahap."
+        description: "Batas jumlah file/arsip per run (0=semua). Berguna untuk lanjut bertahap."
         required: false
         default: "0"
       skip_sync:
-        description: "Lewati scraping, hanya arsip/upload (1/0)"
+        description: "Lewati scraping, hanya upload/arsip (1/0)"
         required: false
         default: "0"
   schedule:
@@ -152,7 +156,8 @@ jobs:
           gh workflow run "Aslinmas Backup" \
             --ref "${GITHUB_REF_NAME}" \
             -f jatim_args="${{ github.event.inputs.jatim_args || '--sync --all' }}" \
-            -f do_archive="${{ github.event.inputs.do_archive || '1' }}" \
+            -f do_archive="${{ github.event.inputs.do_archive || '0' }}" \
             -f do_upload="${{ github.event.inputs.do_upload || '0' }}" \
+            -f upload_mode="${{ github.event.inputs.upload_mode || 'files' }}" \
             -f max_uploads="${{ github.event.inputs.max_uploads || '0' }}" \
             -f skip_sync="1"
