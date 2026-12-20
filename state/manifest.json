@@ -1,6 +1,8 @@
 {
-  "version": 1,
+  "version": 2,
   "updated_at": null,
   "runs": [],
-  "notes": "Manifest status sync. Jangan simpan data sensitif anggota di file ini."
+  "archives": {},
+  "files": {},
+  "notes": "Manifest status sync/upload. Menyimpan path+ukuran+status file yang sudah diupload, bukan isi data sensitif."
 }

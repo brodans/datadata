@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Jalankan sync aslinmas + arsip + upload Telegram.
+# Jalankan sync aslinmas + (opsional arsip) + upload Telegram.
 # Aman dijalankan berkali-kali (idempotent/resume-friendly).
 #
 # Env:
 #   OUTPUT_DIR    : folder output backup (default: ./backup_aslinmas)
 #   UPLOAD_DIR    : folder arsip upload (default: ./upload)
 #   TG_TO         : target telegram-upload (default: me)
-#   DO_ARCHIVE    : 1 buat arsip (default: 1)
-#   DO_UPLOAD     : 1 upload ke Telegram (default: 1)
+#   DO_ARCHIVE    : 1 buat arsip 7z (default: 0)
+#   DO_UPLOAD     : 1 upload ke Telegram (default: 0)
+#   UPLOAD_MODE   : files | archives (default: files)
 #   SPLIT_SIZE    : ukuran pecah 7z (default: 1900m)
 #   JATIM_ARGS    : argumen jatim.py (default: --sync --all)
-#   MAX_UPLOADS   : batasi jumlah file arsip per run, 0=semua (default: 0)
+#   MAX_UPLOADS   : batasi jumlah file/arsip per run, 0=semua (default: 0)
 #   SKIP_SYNC     : 1 untuk lewati scraping, hanya arsip/upload (default: 0)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,8 +22,9 @@ cd "$ROOT_DIR"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/backup_aslinmas}"
 UPLOAD_DIR="${UPLOAD_DIR:-$ROOT_DIR/upload}"
 TG_TO="${TG_TO:-me}"
-DO_ARCHIVE="${DO_ARCHIVE:-1}"
-DO_UPLOAD="${DO_UPLOAD:-1}"
+DO_ARCHIVE="${DO_ARCHIVE:-0}"
+DO_UPLOAD="${DO_UPLOAD:-0}"
+UPLOAD_MODE="${UPLOAD_MODE:-files}"
 SPLIT_SIZE="${SPLIT_SIZE:-1900m}"
 JATIM_ARGS="${JATIM_ARGS:---sync --all}"
 MAX_UPLOADS="${MAX_UPLOADS:-0}"
@@ -36,16 +38,17 @@ log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 mark_run() {
   local status="$1"
   local note="${2:-}"
-  python3 - <<'PY' "$MANIFEST" "$status" "$note" "$OUTPUT_DIR" "$UPLOAD_DIR" "$TG_TO" "$DO_ARCHIVE" "$DO_UPLOAD" "$JATIM_ARGS"
-import json, os, sys, datetime, pathlib
+  python3 - <<'PY' "$MANIFEST" "$status" "$note" "$OUTPUT_DIR" "$UPLOAD_DIR" "$TG_TO" "$DO_ARCHIVE" "$DO_UPLOAD" "$UPLOAD_MODE" "$JATIM_ARGS"
+import json, sys, datetime, pathlib
 p = pathlib.Path(sys.argv[1])
-status, note, output_dir, upload_dir, tg_to, do_archive, do_upload, jatim_args = sys.argv[2:10]
+status, note, output_dir, upload_dir, tg_to, do_archive, do_upload, upload_mode, jatim_args = sys.argv[2:11]
 try:
     data = json.loads(p.read_text(encoding='utf-8'))
 except Exception:
-    data = {"version": 1, "runs": [], "archives": {}}
+    data = {"version": 2, "runs": [], "archives": {}, "files": {}}
 data.setdefault('runs', [])
 data.setdefault('archives', {})
+data.setdefault('files', {})
 data['updated_at'] = datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z'
 data['runs'].append({
     'time': data['updated_at'],
@@ -56,6 +59,7 @@ data['runs'].append({
     'tg_to': tg_to,
     'do_archive': do_archive,
     'do_upload': do_upload,
+    'upload_mode': upload_mode,
     'jatim_args': jatim_args,
 })
 data['runs'] = data['runs'][-100:]
@@ -72,7 +76,7 @@ log "Mulai"
 log "OUTPUT_DIR=$OUTPUT_DIR"
 log "UPLOAD_DIR=$UPLOAD_DIR"
 log "JATIM_ARGS=$JATIM_ARGS"
-log "DO_ARCHIVE=$DO_ARCHIVE DO_UPLOAD=$DO_UPLOAD MAX_UPLOADS=$MAX_UPLOADS SKIP_SYNC=$SKIP_SYNC"
+log "DO_ARCHIVE=$DO_ARCHIVE DO_UPLOAD=$DO_UPLOAD UPLOAD_MODE=$UPLOAD_MODE MAX_UPLOADS=$MAX_UPLOADS SKIP_SYNC=$SKIP_SYNC"
 
 if [ "$SKIP_SYNC" = "1" ]; then
   log "Lewati sync (SKIP_SYNC=1)"
@@ -105,11 +109,21 @@ if [ "$DO_UPLOAD" = "1" ]; then
     log "ERROR: telegram-upload tidak ditemukan. Install: pip install telegram-upload"
     exit 1
   fi
-  log "Mulai upload ke Telegram: $TG_TO"
-  set +e
-  python3 "$ROOT_DIR/upload_archives.py" --upload-dir "$UPLOAD_DIR" --manifest "$MANIFEST" --to "$TG_TO" --max-files "$MAX_UPLOADS"
-  UPLOAD_STATUS=$?
-  set -e
+
+  if [ "$UPLOAD_MODE" = "files" ]; then
+    log "Mulai upload FILE ASLI (tanpa arsip) ke Telegram: $TG_TO"
+    set +e
+    python3 "$ROOT_DIR/upload_files.py" --output-dir "$OUTPUT_DIR" --manifest "$MANIFEST" --to "$TG_TO" --max-files "$MAX_UPLOADS"
+    UPLOAD_STATUS=$?
+    set -e
+  else
+    log "Mulai upload ARSIP ke Telegram: $TG_TO"
+    set +e
+    python3 "$ROOT_DIR/upload_archives.py" --upload-dir "$UPLOAD_DIR" --manifest "$MANIFEST" --to "$TG_TO" --max-files "$MAX_UPLOADS"
+    UPLOAD_STATUS=$?
+    set -e
+  fi
+
   if [ "$UPLOAD_STATUS" -eq 0 ]; then
     log "Upload selesai (semua beres/skip)"
   elif [ "$UPLOAD_STATUS" -eq 3 ]; then

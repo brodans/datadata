@@ -5,7 +5,7 @@ Paket ini menyiapkan `jatim.py` agar bisa dijalankan otomatis di mesin cloud/VPS
 ## Isi folder
 
 - `jatim.py` — script scraper/sync ASLINMAS (sumber asli).
-- `run_sync.sh` — wrapper: jalankan sync -> arsip per kabupaten -> upload Telegram -> update manifest.
+- `run_sync.sh` — wrapper: jalankan sync -> upload file asli ke Telegram -> update manifest (bisa juga mode arsip).
 - `state/manifest.json` — manifest status run (disimpan di repo, bukan data anggota).
 - `.github/workflows/backup.yml` — workflow GitHub Actions.
 - `requirements.txt` — dependency Python.
@@ -14,7 +14,7 @@ Paket ini menyiapkan `jatim.py` agar bisa dijalankan otomatis di mesin cloud/VPS
 
 - **Telegram bukan tempat menjalankan Python.** Script tetap harus jalan di mesin Linux (VPS / mesin lokal yang selalu online).
 - **100GB+ tidak cocok untuk GitHub-hosted runner.** Disk runner hosted terbatas, tidak persisten, dan ada batas waktu job. Untuk data besar, pakai **self-hosted runner** di VPS/mesin sendiri.
-- `jatim.py` menyimpan data ke disk lokal dulu. "Langsung ke Telegram" yang realistis = proses otomatis: *scrape ke disk -> arsip -> upload ke Telegram*.
+- `jatim.py` menyimpan data ke disk lokal dulu. "Langsung ke Telegram" yang realistis = proses otomatis: *scrape ke disk -> upload file asli ke Telegram* (tanpa arsip).
 - Jangan commit data backup (`backup_aslinmas/`, `upload/`, arsip `.7z`) ke repo.
 - Jangan commit credential/session Telegram/API key.
 
@@ -40,9 +40,9 @@ Secara default `run_sync.sh` menjalankan:
 python3 jatim.py --sync --all --output ./backup_aslinmas
 ```
 
-## Upload ke Telegram
+## Upload ke Telegram (file asli)
 
-`run_sync.sh` memakai `telegram-upload` (MTProto / akun Telegram user), karena lebih cocok untuk file besar.
+`run_sync.sh` memakai `telegram-upload` (MTProto / akun Telegram user).
 
 Setup awal (sekali saja, interaktif):
 
@@ -58,21 +58,27 @@ Saat pertama kali, `telegram-upload` akan meminta:
 
 Session akan tersimpan lokal di mesin runner (jangan di-commit).
 
-Lalu jalankan:
+Lalu jalankan (upload file asli, bukan arsip):
 
 ```bash
 export TG_TO=me          # atau @channelprivate / chat id
 export DO_UPLOAD=1
+export UPLOAD_MODE=files
 ./run_sync.sh
 ```
 
-## Arsip otomatis
+## Mode upload (default: file asli, bukan arsip)
 
-Script mengarsipkan per folder kabupaten di `backup_aslinmas/` menjadi file `.7z` terpecah (`1900m`) di folder `upload/`.
+Secara default (`UPLOAD_MODE=files`) script mengupload **file asli** satu per satu:
+- foto tetap `.jpg/.png/.webp` (file asli)
+- JSON tetap `.json`
+- PDF tetap `.pdf`
 
-Kenapa diarsip:
-- Telegram punya batas ukuran file (praktis ~2GB per file untuk upload akun user/MTProto).
-- Ribuan file kecil (JSON/foto) tidak efisien diupload satu-satu.
+Jadi tidak dijadikan `.7z`.
+
+Catatan:
+- Upload ribuan file kecil bisa lebih lambat dan bisa kena flood-wait Telegram; jalankan berkali-kali saja, manifest akan melewati file yang sudah sukses.
+- Kalau suatu saat ingin mode arsip, set `UPLOAD_MODE=archives` dan `DO_ARCHIVE=1`.
 
 ## Menjalankan otomatis (cron)
 
@@ -122,7 +128,8 @@ Paket ini dibuat supaya aman dijalankan berulang:
 
 - `jatim.py --sync` melewati file yang sudah ada (resume).
 - `run_sync.sh` melewati arsip yang sudah dibuat.
-- `upload_archives.py` menyimpan status upload per arsip di `state/manifest.json`; file arsip yang sudah sukses diupload akan dilewati saat run berikutnya.
+- `upload_files.py` (default) menyimpan status upload per file asli di `state/manifest.json`; file yang sudah sukses diupload akan dilewati saat run berikutnya.
+- `upload_archives.py` juga tersedia kalau mode arsip dipakai.
 - Workflow akan commit `state/manifest.json` ke repo.
 - Jika upload dibatasi `max_uploads`, workflow akan memicu run lanjutan otomatis (`skip_sync=1`).
 
@@ -132,7 +139,8 @@ Rekomendasi paling aman untuk 100GB+:
 - jika koneksi putus/flood-wait/error, jalankan lagi saja.
 
 Untuk mode `workflow_dispatch`, kamu bisa set:
-- `max_uploads=10` untuk upload bertahap,
+- `upload_mode=files` untuk kirim file asli (default),
+- `max_uploads=100` (contoh) untuk upload bertahap,
 - `skip_sync=1` untuk melanjutkan upload tanpa scrape ulang.
 
 ## Manifest sync di repo (state JSON)
