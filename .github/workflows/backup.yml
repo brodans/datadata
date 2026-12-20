@@ -6,7 +6,7 @@ on:
       jatim_args:
         description: "Argumen untuk jatim.py"
         required: false
-        default: "--sync --all"
+        default: "--sync"
       do_archive:
         description: "Buat arsip 7z (1/0)"
         required: false
@@ -98,10 +98,27 @@ jobs:
           print("telegram-upload config written:", p)
           PY
 
+      - name: Prepare Aslinmas accounts file (optional)
+        env:
+          ASLINMAS_ACCOUNTS_JSON: ${{ secrets.ASLINMAS_ACCOUNTS_JSON }}
+          ASLINMAS_ACCOUNTS_B64: ${{ secrets.ASLINMAS_ACCOUNTS_B64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${ASLINMAS_ACCOUNTS_B64:-}" ]; then
+            echo "$ASLINMAS_ACCOUNTS_B64" | base64 -d > "login aslinmas.txt"
+            echo "Accounts file created from ASLINMAS_ACCOUNTS_B64"
+          elif [ -n "${ASLINMAS_ACCOUNTS_JSON:-}" ]; then
+            printf '%s' "$ASLINMAS_ACCOUNTS_JSON" > "login aslinmas.txt"
+            echo "Accounts file created from ASLINMAS_ACCOUNTS_JSON"
+          else
+            echo "No ASLINMAS_ACCOUNTS_* secret set; using default jatim.py behavior"
+          fi
+
       - name: Run sync + archive + upload
         id: run
         env:
-          JATIM_ARGS: ${{ github.event.inputs.jatim_args || '--sync --all' }}
+          JATIM_ARGS: ${{ github.event.inputs.jatim_args || '--sync' }}
           DO_ARCHIVE: ${{ github.event.inputs.do_archive || '0' }}
           DO_UPLOAD: ${{ github.event.inputs.do_upload || '0' }}
           UPLOAD_MODE: ${{ github.event.inputs.upload_mode || 'files' }}
@@ -155,7 +172,7 @@ jobs:
           echo "Masih ada sisa upload/pekerjaan. Memicu run lanjutan..."
           gh workflow run "Aslinmas Backup" \
             --ref "${GITHUB_REF_NAME}" \
-            -f jatim_args="${{ github.event.inputs.jatim_args || '--sync --all' }}" \
+            -f jatim_args="${{ github.event.inputs.jatim_args || '--sync' }}" \
             -f do_archive="${{ github.event.inputs.do_archive || '0' }}" \
             -f do_upload="${{ github.event.inputs.do_upload || '0' }}" \
             -f upload_mode="${{ github.event.inputs.upload_mode || 'files' }}" \
