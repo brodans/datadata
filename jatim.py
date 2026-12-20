@@ -98,7 +98,7 @@ login_lock = threading.Lock()
 TG_STREAM_TO = os.environ.get("TG_STREAM_TO", "").strip()
 TG_STREAM_DELETE = os.environ.get("TG_STREAM_DELETE", "0") == "1"
 TG_STREAM_MANIFEST = os.environ.get("TG_STREAM_MANIFEST", "").strip()
-_tg_manifest_lock = threading.Lock()
+_tg_manifest_lock = threading.RLock()
 _tg_manifest_cache = None
 _tg_manifest_path = None
 
