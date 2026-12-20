@@ -110,11 +110,30 @@ Workflow: `.github/workflows/backup.yml`.
 ### Kenapa bukan GitHub-hosted runner?
 
 Untuk 100GB+:
-- disk tidak cukup,
-- job timeout,
+- disk runner hosted terbatas,
+- job hosted kena batas waktu **6 jam** per job (self-hosted tidak),
 - state/disk tidak persisten antar run (`--sync` jadi tidak efektif).
 
 GitHub-hosted runner hanya cocok untuk uji kecil.
+
+## Bisa dijalankan berkali-kali / lanjut setelah batas waktu
+
+Paket ini dibuat supaya aman dijalankan berulang:
+
+- `jatim.py --sync` melewati file yang sudah ada (resume).
+- `run_sync.sh` melewati arsip yang sudah dibuat.
+- `upload_archives.py` menyimpan status upload per arsip di `state/manifest.json`; file arsip yang sudah sukses diupload akan dilewati saat run berikutnya.
+- Workflow akan commit `state/manifest.json` ke repo.
+- Jika upload dibatasi `max_uploads`, workflow akan memicu run lanjutan otomatis (`skip_sync=1`).
+
+Rekomendasi paling aman untuk 100GB+:
+- pakai **self-hosted runner** (disk persisten, tidak kena batas 6 jam),
+- jalankan `run_sync.sh` berkali-kali; aman untuk diulang kapan saja,
+- jika koneksi putus/flood-wait/error, jalankan lagi saja.
+
+Untuk mode `workflow_dispatch`, kamu bisa set:
+- `max_uploads=10` untuk upload bertahap,
+- `skip_sync=1` untuk melanjutkan upload tanpa scrape ulang.
 
 ## Manifest sync di repo (state JSON)
 

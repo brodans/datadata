@@ -15,12 +15,21 @@ on:
         description: "Upload ke Telegram (1/0)"
         required: false
         default: "0"
+      max_uploads:
+        description: "Batas file arsip per run (0=semua). Berguna untuk lanjut bertahap."
+        required: false
+        default: "0"
+      skip_sync:
+        description: "Lewati scraping, hanya arsip/upload (1/0)"
+        required: false
+        default: "0"
   schedule:
     # 18:00 UTC = 01:00 WIB. Aktifkan kalau runner selalu online.
     - cron: "0 18 * * *"
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: aslinmas-backup
@@ -29,7 +38,7 @@ concurrency:
 jobs:
   backup:
     # Untuk data 100GB+ gunakan self-hosted runner di mesin/VPS yang disk-nya besar & persisten.
-    # Ganti ke `ubuntu-latest` hanya untuk uji kecil (bukan 100GB).
+    # Self-hosted runner tidak kena batas 6 jam seperti GitHub-hosted.
     runs-on: self-hosted
     timeout-minutes: 720
 
@@ -49,26 +58,59 @@ jobs:
           sudo apt-get update && sudo apt-get install -y p7zip-full
 
       - name: Run sync + archive + upload
+        id: run
         env:
           JATIM_ARGS: ${{ github.event.inputs.jatim_args || '--sync --all' }}
           DO_ARCHIVE: ${{ github.event.inputs.do_archive || '1' }}
           DO_UPLOAD: ${{ github.event.inputs.do_upload || '0' }}
+          MAX_UPLOADS: ${{ github.event.inputs.max_uploads || '0' }}
+          SKIP_SYNC: ${{ github.event.inputs.skip_sync || '0' }}
           TG_TO: ${{ secrets.TG_TO }}
           OUTPUT_DIR: ${{ github.workspace }}/backup_aslinmas
           UPLOAD_DIR: ${{ github.workspace }}/upload
+        shell: bash
         run: |
+          set +e
           chmod +x ./run_sync.sh
           ./run_sync.sh
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          # 75 = masih ada sisa upload (lanjutkan run berikutnya)
+          if [ "$code" -eq 75 ]; then
+            echo "remaining=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$code" -ne 0 ]; then
+            echo "remaining=0" >> "$GITHUB_OUTPUT"
+            exit $code
+          fi
+          echo "remaining=0" >> "$GITHUB_OUTPUT"
 
       - name: Commit manifest state
         if: always()
+        shell: bash
         run: |
-          if git diff --quiet -- state/manifest.json; then
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/manifest.json || true
+          if git diff --staged --quiet -- state/manifest.json; then
             echo "No manifest changes"
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state/manifest.json
           git commit -m "chore: update backup manifest [skip ci]"
-          git push
+          git pull --rebase origin "${GITHUB_REF_NAME}" || true
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Trigger continuation run (if remaining)
+        if: steps.run.outputs.remaining == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "Masih ada sisa upload/pekerjaan. Memicu run lanjutan..."
+          gh workflow run "Aslinmas Backup" \
+            --ref "${GITHUB_REF_NAME}" \
+            -f jatim_args="${{ github.event.inputs.jatim_args || '--sync --all' }}" \
+            -f do_archive="${{ github.event.inputs.do_archive || '1' }}" \
+            -f do_upload="${{ github.event.inputs.do_upload || '0' }}" \
+            -f max_uploads="${{ github.event.inputs.max_uploads || '0' }}" \
+            -f skip_sync="1"

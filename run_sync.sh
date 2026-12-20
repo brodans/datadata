@@ -2,16 +2,18 @@
 set -euo pipefail
 
 # Jalankan sync aslinmas + arsip + upload Telegram.
-# Dipakai manual atau lewat GitHub Actions (self-hosted runner).
+# Aman dijalankan berkali-kali (idempotent/resume-friendly).
 #
-# Env yang dipakai:
-#   OUTPUT_DIR   : folder output backup (default: ./backup_aslinmas)
-#   UPLOAD_DIR   : folder arsip upload (default: ./upload)
-#   TG_TO        : target telegram-upload (default: me)
-#   DO_ARCHIVE   : 1 untuk buat arsip (default: 1)
-#   DO_UPLOAD    : 1 untuk upload ke Telegram (default: 1)
-#   SPLIT_SIZE   : ukuran pecah 7z (default: 1900m)
-#   JATIM_ARGS   : argumen tambahan untuk jatim.py (default: --sync --all)
+# Env:
+#   OUTPUT_DIR    : folder output backup (default: ./backup_aslinmas)
+#   UPLOAD_DIR    : folder arsip upload (default: ./upload)
+#   TG_TO         : target telegram-upload (default: me)
+#   DO_ARCHIVE    : 1 buat arsip (default: 1)
+#   DO_UPLOAD     : 1 upload ke Telegram (default: 1)
+#   SPLIT_SIZE    : ukuran pecah 7z (default: 1900m)
+#   JATIM_ARGS    : argumen jatim.py (default: --sync --all)
+#   MAX_UPLOADS   : batasi jumlah file arsip per run, 0=semua (default: 0)
+#   SKIP_SYNC     : 1 untuk lewati scraping, hanya arsip/upload (default: 0)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
@@ -23,26 +25,70 @@ DO_ARCHIVE="${DO_ARCHIVE:-1}"
 DO_UPLOAD="${DO_UPLOAD:-1}"
 SPLIT_SIZE="${SPLIT_SIZE:-1900m}"
 JATIM_ARGS="${JATIM_ARGS:---sync --all}"
+MAX_UPLOADS="${MAX_UPLOADS:-0}"
+SKIP_SYNC="${SKIP_SYNC:-0}"
+MANIFEST="$ROOT_DIR/state/manifest.json"
 
 mkdir -p "$OUTPUT_DIR" "$UPLOAD_DIR" "$ROOT_DIR/state"
 
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
-log "Mulai sync"
+mark_run() {
+  local status="$1"
+  local note="${2:-}"
+  python3 - <<'PY' "$MANIFEST" "$status" "$note" "$OUTPUT_DIR" "$UPLOAD_DIR" "$TG_TO" "$DO_ARCHIVE" "$DO_UPLOAD" "$JATIM_ARGS"
+import json, os, sys, datetime, pathlib
+p = pathlib.Path(sys.argv[1])
+status, note, output_dir, upload_dir, tg_to, do_archive, do_upload, jatim_args = sys.argv[2:10]
+try:
+    data = json.loads(p.read_text(encoding='utf-8'))
+except Exception:
+    data = {"version": 1, "runs": [], "archives": {}}
+data.setdefault('runs', [])
+data.setdefault('archives', {})
+data['updated_at'] = datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z'
+data['runs'].append({
+    'time': data['updated_at'],
+    'status': status,
+    'note': note,
+    'output_dir': output_dir,
+    'upload_dir': upload_dir,
+    'tg_to': tg_to,
+    'do_archive': do_archive,
+    'do_upload': do_upload,
+    'jatim_args': jatim_args,
+})
+data['runs'] = data['runs'][-100:]
+tmp = p.with_suffix('.tmp')
+tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+tmp.replace(p)
+print('manifest updated')
+PY
+}
+
+trap 'mark_run "failed" "script exited with error"' ERR
+
+log "Mulai"
 log "OUTPUT_DIR=$OUTPUT_DIR"
+log "UPLOAD_DIR=$UPLOAD_DIR"
 log "JATIM_ARGS=$JATIM_ARGS"
+log "DO_ARCHIVE=$DO_ARCHIVE DO_UPLOAD=$DO_UPLOAD MAX_UPLOADS=$MAX_UPLOADS SKIP_SYNC=$SKIP_SYNC"
 
-python3 "$ROOT_DIR/jatim.py" $JATIM_ARGS --output "$OUTPUT_DIR"
-
-log "Sync selesai"
+if [ "$SKIP_SYNC" = "1" ]; then
+  log "Lewati sync (SKIP_SYNC=1)"
+else
+  log "Mulai sync"
+  python3 "$ROOT_DIR/jatim.py" $JATIM_ARGS --output "$OUTPUT_DIR"
+  log "Sync selesai"
+fi
 
 if [ "$DO_ARCHIVE" = "1" ]; then
   log "Mulai arsip per kabupaten ke $UPLOAD_DIR"
   shopt -s nullglob
   for d in "$OUTPUT_DIR"/*/; do
+    [ -d "$d" ] || continue
     name="$(basename "$d")"
     archive_base="$UPLOAD_DIR/${name}.7z"
-    # Lewati jika arsip sudah ada (hapus manual jika ingin buat ulang)
     if ls "${archive_base}".* >/dev/null 2>&1 || [ -f "$archive_base" ]; then
       log "Lewati arsip (sudah ada): $name"
       continue
@@ -53,50 +99,29 @@ if [ "$DO_ARCHIVE" = "1" ]; then
   log "Arsip selesai"
 fi
 
+UPLOAD_STATUS=0
 if [ "$DO_UPLOAD" = "1" ]; then
   if ! command -v telegram-upload >/dev/null 2>&1; then
     log "ERROR: telegram-upload tidak ditemukan. Install: pip install telegram-upload"
     exit 1
   fi
-  shopt -s nullglob
-  files=( "$UPLOAD_DIR"/*.7z.* "$UPLOAD_DIR"/*.7z )
-  if [ ${#files[@]} -eq 0 ]; then
-    log "Tidak ada file arsip untuk diupload"
+  log "Mulai upload ke Telegram: $TG_TO"
+  set +e
+  python3 "$ROOT_DIR/upload_archives.py" --upload-dir "$UPLOAD_DIR" --manifest "$MANIFEST" --to "$TG_TO" --max-files "$MAX_UPLOADS"
+  UPLOAD_STATUS=$?
+  set -e
+  if [ "$UPLOAD_STATUS" -eq 0 ]; then
+    log "Upload selesai (semua beres/skip)"
+  elif [ "$UPLOAD_STATUS" -eq 3 ]; then
+    log "Upload berhenti karena MAX_UPLOADS tercapai; masih ada sisa (aman untuk dilanjutkan run berikutnya)"
+    mark_run "partial_remaining" "max uploads reached; rerun to continue"
+    exit 75
   else
-    log "Upload ${#files[@]} file ke Telegram target: $TG_TO"
-    # Upload bertahap agar lebih tahan error/rate-limit.
-    for f in "${files[@]}"; do
-      log "Upload: $(basename "$f")"
-      telegram-upload --to "$TG_TO" "$f"
-    done
-    log "Upload selesai"
+    log "Upload gagal (exit=$UPLOAD_STATUS). Jalankan lagi; manifest akan melewati file yang sudah sukses."
+    mark_run "partial_upload_failed" "upload exit=$UPLOAD_STATUS"
+    exit "$UPLOAD_STATUS"
   fi
 fi
 
-# Update manifest ringkas (status run, bukan data anggota)
-python3 - <<'PY'
-import json, os, datetime, pathlib
-root = pathlib.Path(os.getcwd())
-p = root / 'state' / 'manifest.json'
-try:
-    data = json.loads(p.read_text(encoding='utf-8'))
-except Exception:
-    data = {"version": 1, "runs": []}
-data.setdefault('runs', [])
-data['updated_at'] = datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z'
-data['runs'].append({
-    'time': data['updated_at'],
-    'output_dir': os.environ.get('OUTPUT_DIR', ''),
-    'upload_dir': os.environ.get('UPLOAD_DIR', ''),
-    'tg_to': os.environ.get('TG_TO', ''),
-    'do_archive': os.environ.get('DO_ARCHIVE', ''),
-    'do_upload': os.environ.get('DO_UPLOAD', ''),
-    'status': 'ok'
-})
-# simpan 50 run terakhir saja
-data['runs'] = data['runs'][-50:]
-p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-print('manifest updated:', p)
-PY
-
+mark_run "ok" "completed"
 log "Selesai"
