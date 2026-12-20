@@ -81,23 +81,28 @@ fi
 
 UPLOAD_STATUS=0
 if [ "$DO_UPLOAD" = "1" ]; then
-  if ! command -v telegram-upload >/dev/null 2>&1; then
-    log "ERROR: telegram-upload tidak ditemukan. Install: pip install telegram-upload"
-    mark_run "failed" "telegram-upload not found"
-    exit 1
-  fi
+  # Kalau streaming saat sync sudah aktif, upload per-anggota sudah dilakukan langsung.
+  if [ "$SKIP_SYNC" != "1" ] && [ "$DELETE_AFTER_UPLOAD" = "1" ] && [ "$UPLOAD_MODE" = "files" ]; then
+    log "Upload sudah dilakukan langsung saat sync (mode streaming). Lewati tahap upload ulang."
+  else
+    if ! command -v telegram-upload >/dev/null 2>&1; then
+      log "ERROR: telegram-upload tidak ditemukan. Install: pip install telegram-upload"
+      mark_run "failed" "telegram-upload not found"
+      exit 1
+    fi
 
-  log "Mulai upload file asli ke Telegram: $TG_TO"
-  DEL_FLAG=()
-  if [ "$DELETE_AFTER_UPLOAD" = "1" ]; then
-    DEL_FLAG=(--delete-after-upload --delete-json-too)
-    log "Mode hemat disk aktif: file lokal dihapus setelah upload sukses"
-  fi
+    log "Mulai upload file asli ke Telegram: $TG_TO"
+    DEL_FLAG=()
+    if [ "$DELETE_AFTER_UPLOAD" = "1" ]; then
+      DEL_FLAG=(--delete-after-upload --delete-json-too)
+      log "Mode hemat disk aktif: file lokal dihapus setelah upload sukses"
+    fi
 
-  set +e
-  python3 "$ROOT_DIR/upload_files.py" --output-dir "$OUTPUT_DIR" --manifest "$MANIFEST" --to "$TG_TO" --max-files "$MAX_UPLOADS" "${DEL_FLAG[@]}"
-  UPLOAD_STATUS=$?
-  set -e
+    set +e
+    python3 "$ROOT_DIR/upload_files.py" --output-dir "$OUTPUT_DIR" --manifest "$MANIFEST" --to "$TG_TO" --max-files "$MAX_UPLOADS" "${DEL_FLAG[@]}"
+    UPLOAD_STATUS=$?
+    set -e
+  fi
 
   if [ "$UPLOAD_STATUS" -eq 0 ]; then
     log "Upload selesai (semua beres/skip)"
