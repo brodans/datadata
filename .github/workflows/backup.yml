@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       jatim_args:
-        description: "Argumen jatim.py (contoh: --sync atau --sync --all)"
+        description: "Argumen jatim.py (contoh: --sync --workers 9 --page-workers 14)"
         required: false
-        default: "--sync"
+        default: "--sync --workers 9 --page-workers 14"
       max_uploads:
         description: "Batas file per run (0=semua). Kosongkan untuk jalan sampai habis/batas waktu."
         required: false
@@ -121,7 +121,7 @@ jobs:
       - name: Run sync + upload to Telegram
         id: run
         env:
-          JATIM_ARGS: ${{ github.event.inputs.jatim_args || '--sync' }}
+          JATIM_ARGS: ${{ github.event.inputs.jatim_args || '--sync --workers 9 --page-workers 14' }}
           MAX_UPLOADS: ${{ github.event.inputs.max_uploads || '0' }}
           SKIP_SYNC: ${{ github.event.inputs.skip_sync || '0' }}
           DELETE_AFTER_UPLOAD: ${{ github.event.inputs.delete_after_upload || '1' }}
@@ -178,7 +178,7 @@ jobs:
           sleep 20
           gh workflow run "Aslinmas Backup to Telegram" \
             --ref "${GITHUB_REF_NAME}" \
-            -f jatim_args="${{ github.event.inputs.jatim_args || '--sync' }}" \
+            -f jatim_args="${{ github.event.inputs.jatim_args || '--sync --workers 9 --page-workers 14' }}" \
             -f max_uploads="${{ github.event.inputs.max_uploads || '0' }}" \
             -f skip_sync="0" \
             -f delete_after_upload="${{ github.event.inputs.delete_after_upload || '1' }}" || true
