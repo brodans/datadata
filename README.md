@@ -76,9 +76,26 @@ Secara default (`UPLOAD_MODE=files`) script mengupload **file asli** satu per sa
 
 Jadi tidak dijadikan `.7z`.
 
+### Hemat disk (langsung upload lalu hapus lokal)
+
+Aktifkan:
+
+```bash
+export DO_UPLOAD=1
+export UPLOAD_MODE=files
+export DELETE_AFTER_UPLOAD=1
+./run_sync.sh
+```
+
+Dengan mode ini:
+- file yang berhasil diupload ke Telegram akan **dihapus dari disk lokal**;
+- manifest (`state/manifest.json`) mencatat file yang sudah sukses;
+- run berikutnya melewati file yang sudah tercatat sukses;
+- cocok untuk runner/mesin dengan disk terbatas.
+
 Catatan:
-- Upload ribuan file kecil bisa lebih lambat dan bisa kena flood-wait Telegram; jalankan berkali-kali saja, manifest akan melewati file yang sudah sukses.
-- Kalau suatu saat ingin mode arsip, set `UPLOAD_MODE=archives` dan `DO_ARCHIVE=1`.
+- Upload ribuan file kecil bisa lebih lambat dan bisa kena flood-wait Telegram; jalankan berkali-kali saja.
+- Kalau `DELETE_AFTER_UPLOAD=1`, file lokal tidak disimpan sebagai cache; sumber kebenaran setelah upload adalah Telegram + manifest.
 
 ## Menjalankan otomatis (cron)
 

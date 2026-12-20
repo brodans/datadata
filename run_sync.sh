@@ -15,6 +15,7 @@ set -euo pipefail
 #   JATIM_ARGS    : argumen jatim.py (default: --sync --all)
 #   MAX_UPLOADS   : batasi jumlah file/arsip per run, 0=semua (default: 0)
 #   SKIP_SYNC     : 1 untuk lewati scraping, hanya arsip/upload (default: 0)
+#   DELETE_AFTER_UPLOAD : 1 hapus file lokal setelah upload sukses (hemat disk) (default: 0)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
@@ -29,6 +30,7 @@ SPLIT_SIZE="${SPLIT_SIZE:-1900m}"
 JATIM_ARGS="${JATIM_ARGS:---sync --all}"
 MAX_UPLOADS="${MAX_UPLOADS:-0}"
 SKIP_SYNC="${SKIP_SYNC:-0}"
+DELETE_AFTER_UPLOAD="${DELETE_AFTER_UPLOAD:-0}"
 MANIFEST="$ROOT_DIR/state/manifest.json"
 
 mkdir -p "$OUTPUT_DIR" "$UPLOAD_DIR" "$ROOT_DIR/state"
@@ -76,12 +78,18 @@ log "Mulai"
 log "OUTPUT_DIR=$OUTPUT_DIR"
 log "UPLOAD_DIR=$UPLOAD_DIR"
 log "JATIM_ARGS=$JATIM_ARGS"
-log "DO_ARCHIVE=$DO_ARCHIVE DO_UPLOAD=$DO_UPLOAD UPLOAD_MODE=$UPLOAD_MODE MAX_UPLOADS=$MAX_UPLOADS SKIP_SYNC=$SKIP_SYNC"
+log "DO_ARCHIVE=$DO_ARCHIVE DO_UPLOAD=$DO_UPLOAD UPLOAD_MODE=$UPLOAD_MODE MAX_UPLOADS=$MAX_UPLOADS SKIP_SYNC=$SKIP_SYNC DELETE_AFTER_UPLOAD=$DELETE_AFTER_UPLOAD"
 
 if [ "$SKIP_SYNC" = "1" ]; then
   log "Lewati sync (SKIP_SYNC=1)"
 else
   log "Mulai sync"
+  if [ "$DELETE_AFTER_UPLOAD" = "1" ] && [ "$DO_UPLOAD" = "1" ] && [ "$UPLOAD_MODE" = "files" ]; then
+    log "Streaming aktif: file akan diupload ke Telegram lalu dihapus lokal saat scraping (hemat disk)"
+    export TG_STREAM_TO="$TG_TO"
+    export TG_STREAM_DELETE=1
+    export TG_STREAM_MANIFEST="$MANIFEST"
+  fi
   python3 "$ROOT_DIR/jatim.py" $JATIM_ARGS --output "$OUTPUT_DIR"
   log "Sync selesai"
 fi
@@ -112,8 +120,13 @@ if [ "$DO_UPLOAD" = "1" ]; then
 
   if [ "$UPLOAD_MODE" = "files" ]; then
     log "Mulai upload FILE ASLI (tanpa arsip) ke Telegram: $TG_TO"
+    DEL_FLAG=()
+    if [ "$DELETE_AFTER_UPLOAD" = "1" ]; then
+      DEL_FLAG=(--delete-after-upload)
+      log "Mode hemat disk aktif: file lokal akan dihapus setelah upload sukses"
+    fi
     set +e
-    python3 "$ROOT_DIR/upload_files.py" --output-dir "$OUTPUT_DIR" --manifest "$MANIFEST" --to "$TG_TO" --max-files "$MAX_UPLOADS"
+    python3 "$ROOT_DIR/upload_files.py" --output-dir "$OUTPUT_DIR" --manifest "$MANIFEST" --to "$TG_TO" --max-files "$MAX_UPLOADS" "${DEL_FLAG[@]}"
     UPLOAD_STATUS=$?
     set -e
   else

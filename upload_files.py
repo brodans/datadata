@@ -44,6 +44,7 @@ def main():
     ap.add_argument('--to', default=os.environ.get('TG_TO', 'me'))
     ap.add_argument('--max-files', type=int, default=0, help='0 = no limit')
     ap.add_argument('--as-photo', action='store_true', help='Kirim gambar sebagai photo (bisa terkompres). Default: kirim sebagai document (file asli).')
+    ap.add_argument('--delete-after-upload', action='store_true', help='Hapus file lokal setelah upload sukses (hemat disk).')
     args = ap.parse_args()
 
     output_dir = Path(args.output_dir)
@@ -112,6 +113,20 @@ def main():
         save_manifest(manifest_path, manifest)
         uploaded += 1
         print(f'UPLOAD_OK {rel}')
+
+        if args.delete_after_upload:
+            try:
+                p.unlink()
+                # hapus folder kosong ke atas (rapi, hemat inode)
+                parent = p.parent
+                while parent != output_dir and parent.exists():
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        break
+                    parent = parent.parent
+            except Exception as e:
+                print(f'DELETE_WARN {rel}: {e}')
 
     manifest['updated_at'] = now_iso()
     save_manifest(manifest_path, manifest)

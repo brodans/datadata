@@ -27,6 +27,10 @@ on:
         description: "Lewati scraping, hanya upload/arsip (1/0)"
         required: false
         default: "0"
+      delete_after_upload:
+        description: "Hapus file lokal setelah upload sukses (hemat disk) (1/0)"
+        required: false
+        default: "1"
   schedule:
     # 18:00 UTC = 01:00 WIB. Aktifkan kalau runner selalu online.
     - cron: "0 18 * * *"
@@ -124,6 +128,7 @@ jobs:
           UPLOAD_MODE: ${{ github.event.inputs.upload_mode || 'files' }}
           MAX_UPLOADS: ${{ github.event.inputs.max_uploads || '0' }}
           SKIP_SYNC: ${{ github.event.inputs.skip_sync || '0' }}
+          DELETE_AFTER_UPLOAD: ${{ github.event.inputs.delete_after_upload || '1' }}
           TG_TO: ${{ secrets.TG_TO || 'me' }}
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -177,4 +182,5 @@ jobs:
             -f do_upload="${{ github.event.inputs.do_upload || '0' }}" \
             -f upload_mode="${{ github.event.inputs.upload_mode || 'files' }}" \
             -f max_uploads="${{ github.event.inputs.max_uploads || '0' }}" \
-            -f skip_sync="1"
+            -f skip_sync="1" \
+            -f delete_after_upload="${{ github.event.inputs.delete_after_upload || '1' }}"

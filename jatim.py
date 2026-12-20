@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urljoin
+import subprocess
 
 # Paksa stdout/stderr UTF-8 agar log tidak crash di locale non-UTF8
 try:
@@ -92,6 +93,81 @@ ATTACHMENT_FIELDS = [
 print_lock = threading.Lock()
 stats_lock = threading.Lock()
 login_lock = threading.Lock()
+
+# Mode streaming ke Telegram: upload file asli lalu hapus lokal (hemat disk).
+TG_STREAM_TO = os.environ.get("TG_STREAM_TO", "").strip()
+TG_STREAM_DELETE = os.environ.get("TG_STREAM_DELETE", "0") == "1"
+TG_STREAM_MANIFEST = os.environ.get("TG_STREAM_MANIFEST", "").strip()
+_tg_manifest_lock = threading.Lock()
+_tg_manifest_cache = None
+_tg_manifest_path = None
+
+
+def _tg_manifest_load() -> Dict[str, Any]:
+    global _tg_manifest_cache, _tg_manifest_path
+    if not TG_STREAM_MANIFEST:
+        return {"files": {}}
+    p = Path(TG_STREAM_MANIFEST)
+    with _tg_manifest_lock:
+        if _tg_manifest_cache is not None and _tg_manifest_path == p:
+            return _tg_manifest_cache
+        if p.exists():
+            try:
+                _tg_manifest_cache = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                _tg_manifest_cache = {"files": {}}
+        else:
+            _tg_manifest_cache = {"files": {}}
+        _tg_manifest_cache.setdefault("files", {})
+        _tg_manifest_path = p
+        return _tg_manifest_cache
+
+
+def _tg_manifest_save() -> None:
+    if not TG_STREAM_MANIFEST:
+        return
+    p = Path(TG_STREAM_MANIFEST)
+    with _tg_manifest_lock:
+        data = _tg_manifest_load()
+        data["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(p)
+
+
+def tg_stream_uploaded(key: str, size: int) -> bool:
+    if not TG_STREAM_TO or not TG_STREAM_MANIFEST:
+        return False
+    data = _tg_manifest_load()
+    rec = data.get("files", {}).get(key)
+    return isinstance(rec, dict) and rec.get("status") == "uploaded" and int(rec.get("size") or 0) == int(size)
+
+
+def tg_stream_mark(key: str, size: int, status: str, error: str = "") -> None:
+    if not TG_STREAM_MANIFEST:
+        return
+    with _tg_manifest_lock:
+        data = _tg_manifest_load()
+        rec = {"status": status, "size": int(size), "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        if error:
+            rec["error"] = str(error)[:500]
+        data.setdefault("files", {})[key] = rec
+    _tg_manifest_save()
+
+
+def tg_stream_upload_file(path: Path, caption: str) -> Tuple[bool, str]:
+    if not TG_STREAM_TO:
+        return False, "TG_STREAM_TO kosong"
+    cmd = ["telegram-upload", "--to", TG_STREAM_TO, "--caption", caption, str(path)]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
+        if r.returncode == 0:
+            return True, ""
+        out = (r.stdout or "").strip()
+        return False, out[-1000:] if out else f"exit {r.returncode}"
+    except Exception as e:
+        return False, str(e)
 
 IS_TTY = sys.stdout.isatty()
 
@@ -583,6 +659,14 @@ def download_file(session: requests.Session, url: str, dest: Path, retries: int 
             if existing.suffix != ".part" and is_valid_downloaded_file(existing):
                 return True, None, existing
 
+    # Mode stream: kalau sudah pernah diupload ke Telegram, skip download ulang.
+    if TG_STREAM_TO and TG_STREAM_DELETE and TG_STREAM_MANIFEST:
+        manifest_key = str(dest)
+        data = _tg_manifest_load()
+        rec = data.get("files", {}).get(manifest_key)
+        if isinstance(rec, dict) and rec.get("status") == "uploaded":
+            return True, None, None
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     last_err: Optional[str] = None
     for attempt in range(1, retries + 1):
@@ -613,6 +697,22 @@ def download_file(session: requests.Session, url: str, dest: Path, retries: int 
                 final_dest = dest.with_suffix(new_ext)
 
             tmp.replace(final_dest)
+
+            # Streaming mode: upload ke Telegram lalu hapus lokal untuk hemat disk.
+            if TG_STREAM_TO:
+                manifest_key = str(final_dest)
+                if not tg_stream_uploaded(manifest_key, final_dest.stat().st_size):
+                    ok_up, err_up = tg_stream_upload_file(final_dest, final_dest.name)
+                    if not ok_up:
+                        return False, f"upload telegram gagal: {err_up}", final_dest
+                    tg_stream_mark(manifest_key, final_dest.stat().st_size, "uploaded")
+                if TG_STREAM_DELETE:
+                    try:
+                        final_dest.unlink()
+                    except Exception:
+                        pass
+                    return True, None, None
+
             return True, None, final_dest
         except Exception as e:
             last_err = str(e)
